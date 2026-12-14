@@ -209,7 +209,10 @@ class HitAnomalyDataset(LogDataset):
                 with torch.no_grad():
                     k = self.model(k.input_ids.to(device), k.attention_mask.to(device))[0]
                     p = self.model(p.input_ids.to(device), p.attention_mask.to(device))[0]
-                label = torch.tensor(sample['Label'], dtype=torch.float)
+                labels = sample['Label']
+                if isinstance(labels, (list, tuple, np.ndarray)):
+                    labels = max(labels) if len(labels) else 0
+                label = torch.tensor(labels, dtype=torch.float)
                 torch.save({'EventTemplate': k.cpu(), 'ParameterList': p.cpu(), 'Label': label.cpu()}, os.path.join(self.file_dir, f'sample_{i}.pt'))
         print("Tokenization and Embedding Done!")
     
