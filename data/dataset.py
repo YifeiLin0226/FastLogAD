@@ -224,6 +224,9 @@ class HitAnomalyDataset(LogDataset):
             raise IndexError("Index out of range")
         
         sample = torch.load(os.path.join(self.file_dir, f'sample_{index}.pt'))
+        # Older caches may contain per-log labels; this model predicts one label per sequence.
+        if sample['Label'].numel() > 1:
+            sample['Label'] = sample['Label'].max()
 
         return sample
        
