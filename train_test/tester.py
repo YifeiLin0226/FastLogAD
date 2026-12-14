@@ -428,7 +428,7 @@ class ElectraTester(Tester):
 class DeepLogTester(Tester):
     def __init__(self, options):
         super().__init__(options)
-        self.test_dataset = DeepLogDataset(options['dataset'], options['data_dir'], mode = 'test')
+        self.test_dataset = DeepLogDataset(options['dataset'], options['data_dir'], mode='test', window_size=options.get('window_size', 10))
         self.test_loader = DataLoader(self.test_dataset, batch_size = 128, num_workers=4, collate_fn=self.test_dataset.collate_fn, shuffle = False)
         vocab_size = len(self.test_dataset.vocab)
         self.model = DeepLog(options['hidden_size'], options['num_layers'], vocab_size)
