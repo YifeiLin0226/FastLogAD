@@ -50,15 +50,17 @@ class Tester:
 
 class HitAnomalyTester(Tester):
     def __init__(self, options):
+        super().__init__(options)
         self.hitAnomaly = HitAnomaly(options['embed_dim'], options['hidden_dim'], options['dff'], options['heads'])
         test_dataset = HitAnomalyDataset(options['dataset'], options['data_dir'], 'test')
-        self.test_loader = DataLoader(test_dataset, batch_size= 1, num_workers=4)
+        self.test_loader = DataLoader(test_dataset, batch_size=1, num_workers=4)
         del test_dataset
-        super().__init__(options)
-        self.hitAnomaly.eval()
+        gc.collect()
         self.hitAnomaly.to(self.device)
-        self.hitAnomaly.load_state_dict(torch.load(os.path.join(self.save_dir, 'best_model.pt')))
-
+        self.hitAnomaly.load_state_dict(torch.load(
+            os.path.join(self.save_dir, 'best_model.pt'), map_location=self.device
+        ))
+        self.hitAnomaly.eval()
 
     def test(self):
         print("Testing...")
@@ -66,27 +68,23 @@ class HitAnomalyTester(Tester):
         y_pred = []
         with torch.no_grad():
             for data in tqdm(self.test_loader):
-                x, y = data['EventTemplate'], data['ParameterList']
+                log_seq = data['EventTemplate'].squeeze(0).to(self.device)
+                param = data['ParameterList'].squeeze(0).to(self.device)
                 label = data['Label']
-                x = x.squeeze().to(self.device)
-                y = y.squeeze().to(self.device)
-                output = self.model(x, y)
-                output = torch.sigmoid(output)
-                y_true.append(label.cpu().numpy())
-                y_pred.append(output.cpu().numpy())
+                output = torch.sigmoid(self.hitAnomaly(log_seq, param))
+                y_true.append(label.view(-1).cpu().numpy())
+                y_pred.append(output.view(-1).cpu().numpy())
+
         pred = np.concatenate(y_pred)
         gt = np.concatenate(y_true)
-        auroc = roc_auc_score(gt, pred)
-        pred = np.where(pred > 0.5, 1, 0)
-        print("Accuracy: ", accuracy_score(gt, pred))
-        print("Precision: ", precision_score(gt, pred))
-        print("Recall: ", recall_score(gt, pred))
-        print("F1: ", f1_score(gt, pred))
+        auroc = roc_auc_score(gt, pred) if len(np.unique(gt)) > 1 else float('nan')
+        binary_pred = np.where(pred > 0.5, 1, 0)
+        print("Accuracy: ", accuracy_score(gt, binary_pred))
+        print("Precision: ", precision_score(gt, binary_pred, zero_division=0))
+        print("Recall: ", recall_score(gt, binary_pred, zero_division=0))
+        print("F1: ", f1_score(gt, binary_pred, zero_division=0))
         print("ROC AUC: ", auroc)
         print("Testing Done!")
-
-
-
 
 
 class LogBertTester(Tester):
