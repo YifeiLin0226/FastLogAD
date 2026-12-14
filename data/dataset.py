@@ -183,53 +183,70 @@ class LogBertDataset(LogDataset):
             
 
 class HitAnomalyDataset(LogDataset):
-    def __init__(self, dataset, data_dir, mode = 'train', load = True):
-        super(HitAnomalyDataset, self).__init__(dataset, data_dir, ['EventTemplate', 'ParameterList', 'Label'], mode)
-        device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-        self.tokenizer = BertTokenizer.from_pretrained('bert-base-uncased')
-        self.model = BertModel.from_pretrained('bert-base-uncased')
-        self.model = self.model.to(device)
-        self.model.eval()
+    def __init__(self, dataset, data_dir, mode='train', load=True):
+        super(HitAnomalyDataset, self).__init__(
+            dataset, data_dir, ['EventTemplate', 'ParameterList', 'Label'], mode
+        )
         self.len = len(self.data)
         self.file_dir = os.path.join(self.data_dir, 'hitAnomaly', mode)
-        num_files = 0
-        if os.path.exists(self.file_dir) and load:
-            num_files = len(os.listdir(self.file_dir))
-        if os.path.exists(self.file_dir) and load and num_files == self.len:
+        cached = load and os.path.isdir(self.file_dir) and all(
+            os.path.isfile(os.path.join(self.file_dir, f'sample_{index}.pt'))
+            for index in range(self.len)
+        )
+
+        if cached:
             print("Loading tokenized and embedded data...")
-            
         else:
             print("Tokenization and Embedding...")
             os.makedirs(self.file_dir, exist_ok=True)
-            for i, sample in enumerate(tqdm(self.data)):
-                k = sample['EventTemplate']
-                p = sample['ParameterList']
-                k = self.tokenizer(k, return_tensors='pt', padding=True, truncation=True)
-                p = self.tokenizer(p, return_tensors='pt', padding=True, truncation=True)
+            device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+            tokenizer = BertTokenizer.from_pretrained('bert-base-uncased')
+            encoder = BertModel.from_pretrained('bert-base-uncased').to(device)
+            encoder.eval()
+
+            for index, sample in enumerate(tqdm(self.data)):
+                log_templates = tokenizer(
+                    sample['EventTemplate'], return_tensors='pt', padding=True, truncation=True
+                )
+                parameters = tokenizer(
+                    sample['ParameterList'], return_tensors='pt', padding=True, truncation=True
+                )
                 with torch.no_grad():
-                    k = self.model(k.input_ids.to(device), k.attention_mask.to(device))[0]
-                    p = self.model(p.input_ids.to(device), p.attention_mask.to(device))[0]
-                label = torch.tensor(sample['Label'], dtype=torch.float)
-                torch.save({'EventTemplate': k.cpu(), 'ParameterList': p.cpu(), 'Label': label.cpu()}, os.path.join(self.file_dir, f'sample_{i}.pt'))
+                    log_embeddings = encoder(
+                        log_templates.input_ids.to(device),
+                        log_templates.attention_mask.to(device)
+                    )[0]
+                    parameter_embeddings = encoder(
+                        parameters.input_ids.to(device),
+                        parameters.attention_mask.to(device)
+                    )[0]
+
+                labels = sample['Label']
+                if isinstance(labels, (list, tuple, np.ndarray)):
+                    labels = max(labels) if len(labels) else 0
+                label = torch.tensor(labels, dtype=torch.float)
+                torch.save({
+                    'EventTemplate': log_embeddings.cpu(),
+                    'ParameterList': parameter_embeddings.cpu(),
+                    'Label': label,
+                }, os.path.join(self.file_dir, f'sample_{index}.pt'))
+
+            del encoder
+            del tokenizer
         print("Tokenization and Embedding Done!")
-    
 
-
-    
     def __getitem__(self, index):
         if index < 0 or index >= self.len:
             raise IndexError("Index out of range")
-        
-        sample = torch.load(os.path.join(self.file_dir, f'sample_{index}.pt'))
 
+        sample = torch.load(os.path.join(self.file_dir, f'sample_{index}.pt'))
+        # Older caches may contain per-log labels; this model predicts one label per sequence.
+        if sample['Label'].numel() > 1:
+            sample['Label'] = sample['Label'].max()
         return sample
-       
-    
 
     def __len__(self):
         return self.len
-
-
 
 
 class ElectraDataset(LogDataset):

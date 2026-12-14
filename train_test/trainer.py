@@ -57,100 +57,84 @@ class HitAnomalyTrainer(Trainer):
         self.model = HitAnomaly(options['embed_dim'], options['hidden_dim'], options['dff'], options['heads'])
         train_dataset = HitAnomalyDataset(options['dataset'], options['data_dir'], 'train')
         valid_dataset = HitAnomalyDataset(options['dataset'], options['data_dir'], 'valid')
-        self.train_loader = DataLoader(train_dataset, batch_size= 1, shuffle=True, num_workers=4, pin_memory=True)
-        self.valid_loader = DataLoader(valid_dataset, batch_size= 1, num_workers=4)
+        self.train_loader = DataLoader(train_dataset, batch_size=1, shuffle=True, num_workers=4, pin_memory=True)
+        self.valid_loader = DataLoader(valid_dataset, batch_size=1, num_workers=4)
         del train_dataset
         del valid_dataset
         gc.collect()
         super().__init__(options)
-        self.best_f1 = 0
-        self.best_model = None
+        self.best_f1 = -1
 
-    
     def train(self):
         os.makedirs(self.save_dir, exist_ok=True)
         optimizer = torch.optim.Adam(self.model.parameters(), lr=5e-5)
         criterion = torch.nn.BCEWithLogitsLoss()
-        
         self.model.to(self.device)
-        loss = 0
-        
+        accumulation_steps = 32
+
         for epoch in range(self.epochs):
             self.model.train()
-            total_loss = 0
+            total_loss = 0.0
+            optimizer.zero_grad()
             print('Epoch: {}'.format(epoch + 1))
+
             for batch_idx, data in enumerate(tqdm(self.train_loader)):
-                log_seq = data['EventTemplate'].squeeze().to(self.device)
-                param = data['ParameterList'].squeeze().to(self.device)
-                label = data['Label'].to(self.device)
+                log_seq = data['EventTemplate'].squeeze(0).to(self.device)
+                param = data['ParameterList'].squeeze(0).to(self.device)
                 output = self.model(log_seq, param)
-                
-
+                label = data['Label'].to(self.device).view_as(output)
                 single_loss = criterion(output, label)
-                loss += single_loss
-                total_loss += single_loss
 
-                if (batch_idx + 1) % 32 == 0 or batch_idx == len(self.train_loader) - 1:
-                    optimizer.zero_grad()
-                    (loss / 32).backward()
+                group_start = (batch_idx // accumulation_steps) * accumulation_steps
+                group_size = min(accumulation_steps, len(self.train_loader) - group_start)
+                (single_loss / group_size).backward()
+                total_loss += single_loss.item()
+
+                if (batch_idx + 1) % accumulation_steps == 0 or batch_idx + 1 == len(self.train_loader):
                     optimizer.step()
-                    loss = 0
-            
-            
-            print('Train Epoch: {}\tLoss: {:.6f}'.format(
-                    epoch + 1, total_loss.item()))
+                    optimizer.zero_grad()
+
+            average_loss = total_loss / max(len(self.train_loader), 1)
+            print('Train Epoch: {}\tLoss: {:.6f}'.format(epoch + 1, average_loss))
             self.validate()
-        
-        
-        
-        
 
-
-    
     def validate(self):
         self.model.eval()
         criterion = torch.nn.BCEWithLogitsLoss()
-        test_loss = 0
-        
-        pred = []
-        gt = []
+        total_loss = 0.0
+        predictions = []
+        labels = []
+
         with torch.no_grad():
-            for batch_idx, data in enumerate(self.valid_loader):
-                x = data['EventTemplate'].squeeze().to(self.device)
-                y = data['ParameterList'].squeeze().to(self.device)
-                label = data['Label'].to(self.device)
-                output = self.model(x, y)
-                test_loss += criterion(output, label).cpu().item()
-                output = torch.sigmoid(output)
-                pred.append(output.cpu().numpy())
-                gt.append(label.cpu().numpy())
-        pred = np.concatenate(pred)
-        gt = np.concatenate(gt)
-        roc_auc = roc_auc_score(gt, pred)
-        pred = np.where(pred > 0.5, 1, 0)
-        accuracy = accuracy_score(gt, pred)
-        precision = precision_score(gt, pred)
-        recall = recall_score(gt, pred)
-        f1 = f1_score(gt, pred)
+            for data in tqdm(self.valid_loader):
+                log_seq = data['EventTemplate'].squeeze(0).to(self.device)
+                param = data['ParameterList'].squeeze(0).to(self.device)
+                output = self.model(log_seq, param)
+                label = data['Label'].to(self.device).view_as(output)
+                total_loss += criterion(output, label).item()
+                predictions.append(torch.sigmoid(output).view(-1).cpu().numpy())
+                labels.append(label.view(-1).cpu().numpy())
+
+        pred = np.concatenate(predictions)
+        gt = np.concatenate(labels)
+        roc_auc = roc_auc_score(gt, pred) if len(np.unique(gt)) > 1 else float('nan')
+        binary_pred = np.where(pred > 0.5, 1, 0)
+        accuracy = accuracy_score(gt, binary_pred)
+        precision = precision_score(gt, binary_pred, zero_division=0)
+        recall = recall_score(gt, binary_pred, zero_division=0)
+        f1 = f1_score(gt, binary_pred, zero_division=0)
+
         if f1 > self.best_f1:
             self.best_f1 = f1
-            self.best_model = self.model.state_dict()
-            torch.save(self.best_model, os.path.join(self.save_dir, 'best_model.pt'))
+            torch.save(self.model.state_dict(), os.path.join(self.save_dir, 'best_model.pt'))
             yaml.dump(self.options, open(os.path.join(self.save_dir, 'options.yaml'), 'w'))
             print('Best F1: {:.4f}'.format(self.best_f1))
-        
-        
+
+        average_loss = total_loss / max(len(self.valid_loader), 1)
         print('\nValidation set: Average loss: {:.4f}, Accuracy: {:.4f}, Precision: {:.4f}, Recall: {:.4f}, F1: {:.4f}, AUROC: {:.4f}\n'.format(
-            test_loss, accuracy, precision, recall, f1, roc_auc))
-        
+            average_loss, accuracy, precision, recall, f1, roc_auc))
 
 
-                
-
-
-
-    
-    
 class LogBertTrainer(Trainer):
     def __init__(self, options):
         super().__init__(options)
@@ -590,8 +574,8 @@ class ElectraTrainer(Trainer):
 class DeepLogTrainer(Trainer):
     def __init__(self, options):
         super().__init__(options)
-        train_dataset = DeepLogDataset(options['dataset'], options['data_dir'], mode = 'train')
-        valid_dataset = DeepLogDataset(options['dataset'], options['data_dir'], mode = 'valid')
+        train_dataset = DeepLogDataset(options['dataset'], options['data_dir'], mode='train', window_size=options.get('window_size', 10))
+        valid_dataset = DeepLogDataset(options['dataset'], options['data_dir'], mode='valid', window_size=options.get('window_size', 10))
         self.train_loader = DataLoader(train_dataset, batch_size = options['batch_size'], shuffle=True, num_workers=4, pin_memory=True, collate_fn=train_dataset.collate_fn)
         self.valid_loader = DataLoader(valid_dataset, batch_size = options['batch_size'], num_workers=4, collate_fn=valid_dataset.collate_fn)
         print("Building DeepLog model")
