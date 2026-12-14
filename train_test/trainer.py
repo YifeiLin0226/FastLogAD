@@ -574,8 +574,8 @@ class ElectraTrainer(Trainer):
 class DeepLogTrainer(Trainer):
     def __init__(self, options):
         super().__init__(options)
-        train_dataset = DeepLogDataset(options['dataset'], options['data_dir'], mode = 'train')
-        valid_dataset = DeepLogDataset(options['dataset'], options['data_dir'], mode = 'valid')
+        train_dataset = DeepLogDataset(options['dataset'], options['data_dir'], mode='train', window_size=options.get('window_size', 10))
+        valid_dataset = DeepLogDataset(options['dataset'], options['data_dir'], mode='valid', window_size=options.get('window_size', 10))
         self.train_loader = DataLoader(train_dataset, batch_size = options['batch_size'], shuffle=True, num_workers=4, pin_memory=True, collate_fn=train_dataset.collate_fn)
         self.valid_loader = DataLoader(valid_dataset, batch_size = options['batch_size'], num_workers=4, collate_fn=valid_dataset.collate_fn)
         print("Building DeepLog model")
