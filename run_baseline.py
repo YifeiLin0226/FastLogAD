@@ -3,8 +3,6 @@
 import argparse
 import os
 
-import torch
-
 from train_test.tester import DeepLogTester, HitAnomalyTester
 from train_test.trainer import DeepLogTrainer, HitAnomalyTrainer
 from utils import seed_all
